@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video-Based Cursor Control</title>
+  <style>
+    :root {
+      --bg: #090e1a;
+      --panel: #121a2b;
+      --border: #23314f;
+      --text: #e6edf7;
+      --muted: #8b9bb8;
+      --cyan: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 { font-size: 1.35rem; font-weight: 600; }
+    .badge {
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 0.85rem;
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--cyan);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+    }
+    .badge.LEFT_CLICK { background: rgba(34, 197, 94, 0.18); color: var(--green); border-color: var(--green); }
+    .badge.RIGHT_CLICK { background: rgba(245, 158, 11, 0.18); color: var(--amber); border-color: var(--amber); }
+    .badge.SCROLL_UP, .badge.SCROLL_DOWN { background: rgba(168, 85, 247, 0.18); color: #c084fc; border-color: #a855f7; }
+    .badge.PAUSED { background: rgba(239, 68, 68, 0.18); color: var(--red); border-color: var(--red); }
+    .grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card h2 {
+      font-size: 0.9rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      margin-bottom: 12px;
+    }
+    .video-wrap {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #060911;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .video-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button {
+      background: #1a263e;
+      color: var(--text);
+      border: 1px solid #2d3f63;
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+    button:hover { border-color: var(--cyan); }
+    button.active { background: #0284c7; border-color: var(--cyan); color: #fff; }
+    button.danger { background: rgba(239, 68, 68, 0.18); border-color: var(--red); color: #fecaca; }
+    .virtual-screen {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: radial-gradient(circle at center, #132038 0%, #090e19 100%);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .cursor-dot {
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--cyan);
+      border: 2px solid #fff;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.85);
+      transition: left 0.06s linear, top 0.06s linear, transform 0.1s ease;
+    }
+    .cursor-dot.clicking {
+      background: var(--green);
+      transform: translate(-50%, -50%) scale(1.45);
+      box-shadow: 0 0 20px rgba(34, 197, 94, 0.95);
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .metric {
+      background: #0d1422;
+      border: 1px solid #1e2b45;
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .metric .label { font-size: 0.74rem; color: var(--muted); }
+    .metric .val { font-size: 1.2rem; font-weight: 700; margin-top: 2px; }
+    .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 0.8rem; color: var(--muted); }
+    .sliders label { display: flex; flex-direction: column; gap: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Video-Based Cursor Control</h1>
+      <div style="font-size:0.8rem; color:var(--muted);" id="sourceInfo">Source: loading...</div>
+    </div>
+    <div id="actionBadge" class="badge MOVE">IDLE</div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Tracker Camera Feed</h2>
+      <div class="video-wrap">
+        <img src="/video_feed" alt="Tracker Feed" />
+      </div>
+      <div class="controls" id="modeBtns">
+        <button data-mode="hand">Hand Pointer Mode</button>
+        <button data-mode="head">Head &amp; Blink Mode</button>
+        <button id="pauseBtn">Pause Tracking</button>
+        <button id="osMouseBtn">OS Mouse: OFF</button>
+        <button id="mirrorBtn">Mirror X: ON</button>
+        <button id="resetBtn">Reset Cursor</button>
+      </div>
+      <div class="controls" id="sourceBtns">
+        <button data-source="sim:auto_demo">Auto Demo</button>
+        <button data-source="sim:move">Sim: Move</button>
+        <button data-source="sim:click">Sim: Click</button>
+        <button data-source="sim:idle">Sim: Idle</button>
+        <button data-source="webcam">Live Webcam</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Virtual Desktop &amp; Telemetry</h2>
+      <div class="virtual-screen" id="virtualScreen">
+        <div class="cursor-dot" id="cursorDot" style="left:50%; top:50%;"></div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="label">Screen Coordinates</div>
+          <div class="val" id="coordVal">0, 0</div>
+        </div>
+        <div class="metric">
+          <div class="label">Total Clicks / FPS</div>
+          <div class="val" id="clickFpsVal">0 / 0.0</div>
+        </div>
+      </div>
+
+      <div class="sliders">
+        <label>
+          Smoothing (<span id="alphaLbl">0.35</span>)
+          <input type="range" id="alphaSlider" min="0.08" max="0.95" step="0.05" value="0.35" />
+        </label>
+        <label>
+          Sensitivity (<span id="sensLbl">1.25</span>)
+          <input type="range" id="sensSlider" min="0.6" max="2.5" step="0.05" value="1.25" />
+        </label>
+        <label>
+          Dwell Click (<span id="dwellLbl">1.10s</span>)
+          <input type="range" id="dwellSlider" min="0.0" max="2.5" step="0.1" value="1.1" />
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const actionBadge = document.getElementById("actionBadge");
+    const sourceInfo = document.getElementById("sourceInfo");
+    const cursorDot = document.getElementById("cursorDot");
+    const pauseBtn = document.getElementById("pauseBtn");
+    const osMouseBtn = document.getElementById("osMouseBtn");
+    const mirrorBtn = document.getElementById("mirrorBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const alphaSlider = document.getElementById("alphaSlider");
+    const sensSlider = document.getElementById("sensSlider");
+    const dwellSlider = document.getElementById("dwellSlider");
+    let isPaused = false;
+    let osMouseEnabled = false;
+    let mirrorX = true;
+    let configSynced = false;
+
+    async function postControl(body) {
+      const res = await fetch("/api/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      return res.json();
+    }
+
+    document.querySelectorAll("#modeBtns button[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await postControl({ mode: btn.dataset.mode });
+        refresh();
+      });
+    });
+
+    document.querySelectorAll("#sourceBtns button[data-source]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await postControl({ source: btn.dataset.source });
+        refresh();
+      });
+    });
+
+    pauseBtn.addEventListener("click", async () => {
+      await postControl({ paused: !isPaused });
+      refresh();
+    });
+
+    osMouseBtn.addEventListener("click", async () => {
+      await postControl({ config: { enable_os_mouse: !osMouseEnabled } });
+      refresh();
+    });
+
+    mirrorBtn.addEventListener("click", async () => {
+      await postControl({ config: { mirror_x: !mirrorX } });
+      refresh();
+    });
+
+    resetBtn.addEventListener("click", async () => {
+      await postControl({ reset: true });
+      refresh();
+    });
+
+    alphaSlider.addEventListener("change", async (e) => {
+      document.getElementById("alphaLbl").textContent = e.target.value;
+      await postControl({ config: { smoothing_alpha: parseFloat(e.target.value) } });
+    });
+
+    sensSlider.addEventListener("change", async (e) => {
+      document.getElementById("sensLbl").textContent = e.target.value;
+      await postControl({ config: { sensitivity: parseFloat(e.target.value) } });
+    });
+
+    dwellSlider.addEventListener("change", async (e) => {
+      const val = parseFloat(e.target.value);
+      document.getElementById("dwellLbl").textContent = val === 0 ? "OFF" : `${val.toFixed(1)}s`;
+      await postControl({ config: { dwell_click_seconds: val } });
+    });
+
+    async function refresh() {
+      try {
+        const res = await fetch("/api/telemetry");
+        const data = await res.json();
+        const t = data.telemetry;
+
+        sourceInfo.textContent = `Source: ${data.source} • Screen: ${t.screen_width}x${t.screen_height}`;
+        actionBadge.textContent = t.action;
+        actionBadge.className = `badge ${t.action}`;
+
+        isPaused = t.paused;
+        osMouseEnabled = t.os_mouse_enabled;
+        mirrorX = data.config.mirror_x;
+        pauseBtn.textContent = isPaused ? "Resume Tracking" : "Pause Tracking";
+        pauseBtn.classList.toggle("danger", isPaused);
+        osMouseBtn.textContent = osMouseEnabled ? "OS Mouse: ON" : "OS Mouse: OFF";
+        osMouseBtn.classList.toggle("danger", osMouseEnabled);
+        mirrorBtn.textContent = mirrorX ? "Mirror X: ON" : "Mirror X: OFF";
+        mirrorBtn.classList.toggle("active", mirrorX);
+
+        if (!configSynced) {
+          alphaSlider.value = data.config.smoothing_alpha;
+          document.getElementById("alphaLbl").textContent = Number(data.config.smoothing_alpha).toFixed(2);
+          sensSlider.value = data.config.sensitivity;
+          document.getElementById("sensLbl").textContent = Number(data.config.sensitivity).toFixed(2);
+          dwellSlider.value = data.config.dwell_click_seconds;
+          document.getElementById("dwellLbl").textContent = data.config.dwell_click_seconds === 0 ? "OFF" : `${Number(data.config.dwell_click_seconds).toFixed(1)}s`;
+          configSynced = true;
+        }
+
+        document.querySelectorAll("#modeBtns button[data-mode]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.mode === t.mode);
+        });
+        document.querySelectorAll("#sourceBtns button[data-source]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.source === data.source);
+        });
+
+        cursorDot.style.left = `${(t.norm_x * 100).toFixed(1)}%`;
+        cursorDot.style.top = `${(t.norm_y * 100).toFixed(1)}%`;
+        cursorDot.classList.toggle("clicking", t.action === "LEFT_CLICK" || t.action === "RIGHT_CLICK");
+
+        document.getElementById("coordVal").textContent = `${t.screen_x}, ${t.screen_y}`;
+        document.getElementById("clickFpsVal").textContent = `${t.click_count} / ${t.fps.toFixed(1)}`;
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    setInterval(refresh, 80);
+    refresh();
+  </script>
+</body>
+</html>
