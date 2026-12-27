@@ -2,6 +2,9 @@
 
 import unittest
 
+import cv2
+import numpy as np
+
 from vcc.config import CursorConfig
 from vcc.models import CursorAction, TrackingMode
 from vcc.pipeline import CursorPipeline
@@ -99,6 +102,43 @@ class TestTrackersAndWeb(unittest.TestCase):
         self.assertEqual(tel_head.mode, TrackingMode.HEAD)
         self.assertTrue(tel_head.detected)
         pipeline.stop()
+
+    def test_browser_camera_frame_upload_and_webcam_error_reporting(self) -> None:
+        app = create_app(config=CursorConfig(), source="browser", start_worker=False)
+        pipeline = app.config["VCC_PIPELINE"]
+        client = app.test_client()
+
+        # Before any browser frame arrives, step returns None
+        frame_none, _ = pipeline.step()
+        self.assertIsNone(frame_none)
+
+        # Push a JPEG frame from simulated hand-move image
+        sim_frame = VideoCursorSimulator(scenario="move", mode="hand").read_frame()
+        ok_enc, buf = cv2.imencode(".jpg", sim_frame)
+        self.assertTrue(ok_enc)
+
+        res = client.post("/api/frame", data=buf.tobytes(), content_type="image/jpeg")
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["ok"])
+
+        frame_out, tel = pipeline.step()
+        self.assertIsNotNone(frame_out)
+        self.assertTrue(tel.detected)
+
+        # Requesting an invalid webcam index reports last_error instead of failing silently
+        bad_cam = client.post("/api/control", json={"source": "webcam:99"})
+        self.assertEqual(bad_cam.status_code, 200)
+        body = bad_cam.get_json()
+        self.assertIsNotNone(body["last_error"])
+        self.assertEqual(body["source"], "sim:auto_demo")
+        pipeline.stop()
+
+    def test_hand_tracker_rejects_full_frame_washout(self) -> None:
+        cfg = CursorConfig(tracking_mode=TrackingMode.HAND.value)
+        tracker = UnifiedPointerTracker(cfg)
+        washout = np.full((480, 640, 3), (140, 168, 215), dtype=np.uint8)
+        obs = tracker.process_frame(washout, timestamp=1.0)
+        self.assertFalse(obs.detected)
 
 
 if __name__ == "__main__":

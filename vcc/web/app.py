@@ -49,9 +49,20 @@ def create_app(
             {
                 "telemetry": pipeline.get_telemetry().to_dict(),
                 "source": pipeline.video.source_spec,
+                "last_error": pipeline.video.last_error,
                 "config": pipeline.config.to_dict(),
             }
         )
+
+    @app.route("/api/frame", methods=["POST"])
+    def api_frame() -> Response:
+        raw = request.get_data()
+        if not raw and "frame" in request.files:
+            raw = request.files["frame"].read()
+        ok = pipeline.push_browser_frame(raw)
+        if not ok:
+            return jsonify({"ok": False, "error": "Invalid image frame"}), 400
+        return jsonify({"ok": True})
 
     @app.route("/api/control", methods=["POST"])
     def api_control() -> Response:
@@ -75,6 +86,7 @@ def create_app(
             {
                 "ok": True,
                 "source": pipeline.video.source_spec,
+                "last_error": pipeline.video.last_error,
                 "paused": pipeline.controller.paused,
                 "config": pipeline.config.to_dict(),
             }

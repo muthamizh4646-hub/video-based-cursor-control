@@ -36,6 +36,7 @@ class CursorPipeline:
         self.controller = CursorController(self.config)
 
         self._lock = threading.Lock()
+        self._video_lock = threading.Lock()
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._latest_jpeg: Optional[bytes] = None
@@ -57,7 +58,8 @@ class CursorPipeline:
         )
 
     def step(self) -> tuple[Optional[np.ndarray], CursorTelemetry]:
-        ok, frame = self.video.read()
+        with self._video_lock:
+            ok, frame = self.video.read()
         if not ok or frame is None:
             return None, self.get_telemetry()
 
@@ -85,7 +87,8 @@ class CursorPipeline:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
-        self.video.release()
+        with self._video_lock:
+            self.video.release()
 
     def _run_loop(self) -> None:
         interval = 1.0 / max(self.config.target_fps, 1)
@@ -97,13 +100,25 @@ class CursorPipeline:
                 time.sleep(sleep_for)
 
     def set_source(self, source: str) -> None:
-        self.video.open(source)
+        with self._video_lock:
+            self.video.open(source)
         self.controller.reset()
+
+    def push_browser_frame(self, raw_bytes: bytes) -> bool:
+        if not raw_bytes:
+            return False
+        arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None or frame.size == 0:
+            return False
+        self.video.push_browser_frame(frame)
+        return True
 
     def set_mode(self, mode: str) -> None:
         if mode in (TrackingMode.HAND.value, TrackingMode.HEAD.value):
             self.config.tracking_mode = mode
-            self.video.set_mode(mode)
+            with self._video_lock:
+                self.video.set_mode(mode)
             self.controller.reset()
 
     def get_telemetry(self) -> CursorTelemetry:

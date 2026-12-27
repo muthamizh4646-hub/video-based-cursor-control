@@ -49,8 +49,8 @@ class HandPointerTracker:
     def process(self, frame: np.ndarray, timestamp: float) -> PointerObservation:
         h, w = frame.shape[:2]
         ycrcb = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
-        lower = np.array([50, 133, 77], dtype=np.uint8)
-        upper = np.array([255, 178, 130], dtype=np.uint8)
+        lower = np.array([45, 131, 75], dtype=np.uint8)
+        upper = np.array([255, 180, 132], dtype=np.uint8)
         mask = cv2.inRange(ycrcb, lower, upper)
 
         mask = cv2.GaussianBlur(mask, (5, 5), 0)
@@ -61,10 +61,13 @@ class HandPointerTracker:
         if not contours:
             return PointerObservation(timestamp=timestamp, detected=False, mode=TrackingMode.HAND)
 
-        largest = max(contours, key=cv2.contourArea)
-        area = float(cv2.contourArea(largest))
-        if area < 1500.0:
+        max_area = 0.65 * float(w * h)
+        valid_contours = [c for c in contours if 1500.0 <= float(cv2.contourArea(c)) <= max_area]
+        if not valid_contours:
             return PointerObservation(timestamp=timestamp, detected=False, mode=TrackingMode.HAND)
+
+        largest = max(valid_contours, key=cv2.contourArea)
+        area = float(cv2.contourArea(largest))
 
         x, y, bw, bh = cv2.boundingRect(largest)
         hull = cv2.convexHull(largest)
@@ -72,8 +75,19 @@ class HandPointerTracker:
         solidity = area / hull_area
         aspect_ratio = bh / max(float(bw), 1.0)
 
-        # Compact, high-solidity contour indicates a closed fist -> LEFT_CLICK
-        if solidity >= 0.88 and aspect_ratio <= 1.28:
+        deep_defects = 0
+        if len(largest) >= 4:
+            hull_idx = cv2.convexHull(largest, returnPoints=False)
+            if hull_idx is not None and len(hull_idx) >= 3:
+                defects = cv2.convexityDefects(largest, hull_idx)
+                if defects is not None:
+                    depth_thresh = max(14.0, bh * 0.14)
+                    for d in defects.reshape(-1, 4)[:, 3]:
+                        if (d / 256.0) >= depth_thresh:
+                            deep_defects += 1
+
+        # Compact, high-solidity contour with no deep finger valleys -> closed fist (LEFT_CLICK)
+        if solidity >= 0.85 and aspect_ratio <= 1.32 and deep_defects <= 1:
             gesture = CursorAction.LEFT_CLICK
             m = cv2.moments(largest)
             if m["m00"] > 0:
@@ -83,9 +97,12 @@ class HandPointerTracker:
                 px, py = x + bw // 2, y + bh // 2
         else:
             gesture = CursorAction.MOVE
-            # Topmost point of the hand contour acts as the fingertip pointer
-            top_idx = int(np.argmin(largest[:, :, 1]))
-            px, py = int(largest[top_idx, 0, 0]), int(largest[top_idx, 0, 1])
+            # Average the topmost contour points for a steady fingertip estimate
+            ys = largest[:, 0, 1]
+            min_y = int(np.min(ys))
+            top_pts = largest[ys <= min_y + 6, 0, :]
+            px = int(np.mean(top_pts[:, 0]))
+            py = int(np.mean(top_pts[:, 1]))
 
         nx, ny = _map_to_roi_norm(px, py, w, h, self.config)
         pts = [(int(p[0][0]), int(p[0][1])) for p in largest[::4]]
@@ -123,7 +140,7 @@ class HeadPointerTracker:
 
         min_face = (max(60, w // 8), max(60, h // 8))
         faces = self.face_cascade.detectMultiScale(
-            gray, scaleFactor=1.1, minNeighbors=5, minSize=min_face
+            gray, scaleFactor=1.1, minNeighbors=4, minSize=min_face
         )
         if len(faces) == 0:
             return PointerObservation(timestamp=timestamp, detected=False, mode=TrackingMode.HEAD)
@@ -164,7 +181,7 @@ class HeadPointerTracker:
         eyes = self.eye_cascade.detectMultiScale(
             eye_roi_eq,
             scaleFactor=1.08,
-            minNeighbors=4,
+            minNeighbors=3,
             minSize=(max(14, fw // 10), max(12, fh // 12)),
         )
         if len(eyes) >= 1:
@@ -174,9 +191,9 @@ class HeadPointerTracker:
         left_patch = eye_roi_raw[int(eh * 0.25) : int(eh * 0.85), int(ew * 0.15) : int(ew * 0.45)]
         right_patch = eye_roi_raw[int(eh * 0.25) : int(eh * 0.85), int(ew * 0.55) : int(ew * 0.85)]
         if left_patch.size > 0 and right_patch.size > 0:
-            l_spike = float(np.percentile(left_patch, 96) - np.median(left_patch))
-            r_spike = float(np.percentile(right_patch, 96) - np.median(right_patch))
-            return 0.5 * (l_spike + r_spike) >= 30.0
+            l_bright = float(np.percentile(left_patch, 96) - np.median(left_patch))
+            r_bright = float(np.percentile(right_patch, 96) - np.median(right_patch))
+            return 0.5 * (l_bright + r_bright) >= 22.0
         return False
 
 

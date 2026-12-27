@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import sys
+import threading
 import time
 from typing import Optional
 
@@ -125,7 +127,7 @@ class VideoCursorSimulator:
 
 
 class VideoSource:
-    """Unified frame source for webcam, video file, or synthetic simulator."""
+    """Unified frame source for webcam, video file, browser stream, or synthetic simulator."""
 
     def __init__(
         self,
@@ -138,12 +140,16 @@ class VideoSource:
         self.height = height
         self.mode = mode
         self.source_spec = source
+        self.last_error: Optional[str] = None
         self._cap: Optional[cv2.VideoCapture] = None
         self._sim: Optional[VideoCursorSimulator] = None
+        self._browser_frame: Optional[np.ndarray] = None
+        self._browser_lock = threading.Lock()
         self.open(source)
 
     def open(self, source: str) -> None:
         self.release()
+        self.last_error = None
         self.source_spec = source
         if source.startswith("sim:"):
             scenario = source.split(":", 1)[1]
@@ -152,8 +158,35 @@ class VideoSource:
             )
             return
 
-        cap = cv2.VideoCapture(0 if source == "webcam" else source)
+        if source == "browser":
+            with self._browser_lock:
+                self._browser_frame = None
+            return
+
+        if source == "webcam" or source.startswith("webcam:"):
+            idx = 0
+            if ":" in source:
+                try:
+                    idx = int(source.split(":", 1)[1])
+                except ValueError:
+                    idx = 0
+            cap = self._open_webcam_with_backends(idx)
+            if cap is None:
+                self.last_error = (
+                    f"Unable to open webcam (index {idx}). "
+                    "Check camera permissions, ensure no other app is using it, or use Browser Camera."
+                )
+                self._sim = VideoCursorSimulator(
+                    self.width, self.height, scenario="auto_demo", mode=self.mode
+                )
+                self.source_spec = "sim:auto_demo"
+                return
+            self._cap = cap
+            return
+
+        cap = cv2.VideoCapture(source)
         if not cap.isOpened():
+            self.last_error = f"Unable to open video source '{source}'."
             self._sim = VideoCursorSimulator(
                 self.width, self.height, scenario="auto_demo", mode=self.mode
             )
@@ -164,19 +197,55 @@ class VideoSource:
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
         self._cap = cap
 
+    def _open_webcam_with_backends(self, index: int) -> Optional[cv2.VideoCapture]:
+        """Try platform-appropriate OpenCV backends and verify a frame can be read."""
+        backends = (
+            [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
+            if sys.platform == "win32"
+            else [cv2.CAP_ANY]
+        )
+        for backend in backends:
+            cap = cv2.VideoCapture(index, backend)
+            if not cap.isOpened():
+                cap.release()
+                continue
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            # Warmup read to verify the camera actually delivers frames
+            for _ in range(4):
+                ok, frame = cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    return cap
+                time.sleep(0.03)
+            cap.release()
+        return None
+
+    def push_browser_frame(self, frame: np.ndarray) -> None:
+        if frame is not None and frame.size > 0:
+            resized = cv2.resize(frame, (self.width, self.height))
+            with self._browser_lock:
+                self._browser_frame = resized
+
     def set_mode(self, mode: str) -> None:
         self.mode = mode
         if self._sim is not None:
             self._sim.set_mode(mode)
 
     def read(self) -> tuple[bool, Optional[np.ndarray]]:
+        if self.source_spec == "browser":
+            with self._browser_lock:
+                if self._browser_frame is None:
+                    return False, None
+                return True, self._browser_frame.copy()
         if self._sim is not None:
             return True, self._sim.read_frame()
         if self._cap is not None:
             ok, frame = self._cap.read()
             if ok and frame is not None:
                 frame = cv2.resize(frame, (self.width, self.height))
-            return ok, frame
+                return True, frame
+            self.last_error = "Webcam stopped delivering frames."
+            return False, None
         return False, None
 
     def release(self) -> None:
@@ -184,3 +253,5 @@ class VideoSource:
             self._cap.release()
             self._cap = None
         self._sim = None
+        with self._browser_lock:
+            self._browser_frame = None
